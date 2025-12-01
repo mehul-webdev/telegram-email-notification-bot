@@ -1,4 +1,4 @@
-// index.js (CommonJS version)
+// index.js
 
 const fs = require("fs");
 const path = require("path");
@@ -7,14 +7,37 @@ const TelegramBot = require("node-telegram-bot-api");
 const cron = require("node-cron");
 require("dotenv").config();
 
+// ====== PATHS FOR CREDENTIAL FILES ======
+const CREDENTIALS_PATH = path.join(__dirname, "credentials.json");
+const TOKEN_PATH = path.join(__dirname, "token.json");
+
+// If JSON is provided via env vars (Railway), write them to files
+if (process.env.CREDENTIALS_JSON) {
+  try {
+    fs.writeFileSync(CREDENTIALS_PATH, process.env.CREDENTIALS_JSON);
+    console.log("✅ credentials.json written from CREDENTIALS_JSON env");
+  } catch (err) {
+    console.error("❌ Failed to write credentials.json from env:", err.message);
+  }
+}
+
+if (process.env.TOKEN_JSON) {
+  try {
+    fs.writeFileSync(TOKEN_PATH, process.env.TOKEN_JSON);
+    console.log("✅ token.json written from TOKEN_JSON env");
+  } catch (err) {
+    console.error("❌ Failed to write token.json from env:", err.message);
+  }
+}
+
 // ====== ENV VARIABLES ======
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 const GMAIL_QUERY = process.env.GMAIL_QUERY || "is:unread";
-const POLL_INTERVAL_CRON = process.env.POLL_INTERVAL_CRON || "*/5 * * * *"; // every 5 min by default
+const POLL_INTERVAL_CRON = process.env.POLL_INTERVAL_CRON || "*/5 * * * *";
 
 if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-  console.error("❌ TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env");
+  console.error("❌ TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in env");
   process.exit(1);
 }
 
@@ -31,11 +54,8 @@ async function sendTelegramMessage(text) {
 }
 
 // ====== GMAIL API AUTH SETUP ======
-const SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]; // IMPORTANT
-const TOKEN_PATH = path.join(__dirname, "token.json");
-const CREDENTIALS_PATH = path.join(__dirname, "credentials.json");
+const SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]; // allows mark as read
 
-// Load saved OAuth token if exists
 async function loadSavedCredentialsIfExist() {
   try {
     const content = fs.readFileSync(TOKEN_PATH, "utf8");
@@ -46,27 +66,33 @@ async function loadSavedCredentialsIfExist() {
   }
 }
 
-// Save OAuth token
 async function saveCredentials(client) {
-  const content = fs.readFileSync(CREDENTIALS_PATH, "utf8");
-  const keys = JSON.parse(content);
-  const key = keys.installed || keys.web;
-  const payload = JSON.stringify({
-    type: "authorized_user",
-    client_id: key.client_id,
-    client_secret: key.client_secret,
-    refresh_token: client.credentials.refresh_token,
-  });
-  fs.writeFileSync(TOKEN_PATH, payload);
+  // For local dev; on Railway we rely on TOKEN_JSON
+  try {
+    const content = fs.readFileSync(CREDENTIALS_PATH, "utf8");
+    const keys = JSON.parse(content);
+    const key = keys.installed || keys.web;
+    const payload = JSON.stringify({
+      type: "authorized_user",
+      client_id: key.client_id,
+      client_secret: key.client_secret,
+      refresh_token: client.credentials.refresh_token,
+    });
+    fs.writeFileSync(TOKEN_PATH, payload);
+    console.log("💾 token.json saved");
+  } catch (err) {
+    console.error("❌ Failed to save token.json:", err.message);
+  }
 }
 
-// Get authenticated Gmail client
 async function authorize() {
   let client = await loadSavedCredentialsIfExist();
   if (client) {
+    console.log("✅ Loaded existing Gmail credentials from token.json");
     return client;
   }
 
+  // Local interactive auth flow (won't be used on Railway because TOKEN_JSON exists)
   const content = fs.readFileSync(CREDENTIALS_PATH, "utf8");
   const keys = JSON.parse(content);
   const { client_secret, client_id, redirect_uris } = keys.installed;
@@ -118,7 +144,7 @@ async function checkJobEmails(auth) {
     const res = await gmail.users.messages.list({
       userId: "me",
       q: GMAIL_QUERY,
-      maxResults: 1000, // limit just in case
+      maxResults: 20,
     });
 
     const messages = res.data.messages || [];
@@ -151,7 +177,7 @@ async function checkJobEmails(auth) {
 
       await sendTelegramMessage(text);
 
-      // Mark as read so we don't alert again for the same email
+      // Mark as read so we don't alert on the same email again
       await gmail.users.messages.modify({
         userId: "me",
         id: msg.id,
@@ -171,7 +197,7 @@ async function checkJobEmails(auth) {
 async function main() {
   const auth = await authorize();
 
-  // Run once on start
+  // Run once at startup
   await checkJobEmails(auth);
 
   // Schedule periodic checks
